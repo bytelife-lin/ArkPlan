@@ -1,0 +1,52 @@
+# 构建产物
+/target/
+**/target/
+crates/gui/gen/schemas/
+*.pdb
+*.dll
+*.lib
+*.exp
+*.obj
+
+# 安装包 / 可执行文件（发布产物不入库）
+*.exe
+*.msi
+*.msix
+*.appx
+*.dmg
+*.deb
+*.rpm
+*.AppImage
+
+# 日志与本地运行数据（默认数据目录在 %LOCALAPPDATA%\ArkPlanTool）
+*.log
+/logs/
+/auth.bin
+/credits.json
+/settings.json
+/audit.jsonl
+/switch.lock
+/chrome-profile/
+**/chrome-profile/
+
+# 临时调试文件与截图（仓库根目录截图不入库）
+/*.png
+/*.jpg
+/*.jpeg
+*.tmp
+*.bak
+*.orig
+*.rej
+*.swp
+
+# 环境与本地配置
+.env
+.env.*
+*.local
+
+# 常见 IDE / 系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

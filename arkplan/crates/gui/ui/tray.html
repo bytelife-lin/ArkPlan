@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>托盘菜单</title>
+  <style>
+    /* 主题变量与主界面 styles.css 保持一致 */
+    :root {
+      --bg: #f5f6f8;
+      --panel: #ffffff;
+      --border: #e3e6eb;
+      --text: #1f2329;
+      --text-2: #646a73;
+      --primary: #1664ff;
+      --primary-weak: #e8f0ff;
+      --danger: #d93026;
+      --ok: #1f9d55;
+      --warn: #b26a00;
+      --chip-bg: #f2f3f5;
+      --track: #eceff3;
+      --hover: #f2f3f5;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+    }
+    :root[data-theme="dark"] {
+      --bg: #17181c;
+      --panel: #1f2126;
+      --border: #33363d;
+      --text: #e8eaed;
+      --text-2: #9aa1ab;
+      --primary: #3b74ff;
+      --primary-weak: rgba(59, 116, 255, 0.16);
+      --danger: #e5534b;
+      --ok: #3fbf6f;
+      --warn: #d7a35a;
+      --chip-bg: #262930;
+      --track: #2b2e35;
+      --hover: #262930;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    }
+
+    /* 单层画布：html/body 完全透明，只由 .menu 绘制一层，圆角由窗口自身裁切 */
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent !important;
+      overflow: hidden;
+    }
+    body {
+      font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "PingFang SC", sans-serif;
+      font-size: 13px;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      cursor: default;
+      display: block;
+    }
+
+    .menu {
+      display: flex;
+      flex-direction: column;
+      /* 宽度由 JS 按最长模型名计算后写入；这里只是兜底初值 */
+      width: 270px;
+      flex: none;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    /* 离屏测量元素：与模型行同字体/内边距，用于量出最长名称的自然宽度 */
+    .measure {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      visibility: hidden;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    .measure .name { flex: none; min-width: auto; overflow: visible; text-overflow: clip; }
+    .measure .lb { flex: none; }
+
+    .sep { height: 1px; background: var(--border); margin: 0 10px; flex: none; }
+
+    /* ---------- 使用量圆环 ---------- */
+    .usage {
+      display: flex;
+      justify-content: space-around;
+      gap: 2px;
+      padding: 12px 8px 10px;
+      flex: none;
+    }
+    .ring {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      flex: 1;
+      min-width: 0;
+    }
+    .ring svg { width: 48px; height: 48px; display: block; }
+    .ring .track { stroke: var(--track); }
+    .ring .val { transition: stroke-dashoffset .5s ease; }
+    .ring .pct { font-size: 11.5px; font-weight: 700; fill: var(--text); }
+    .ring .tag { font-size: 11px; color: var(--text-2); }
+
+    /* ---------- 当前模型 ---------- */
+    .current {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 8px 6px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--primary-weak);
+      border: 1px solid transparent;
+      cursor: pointer;
+      flex: none;
+      transition: border-color .12s;
+    }
+    .current:hover { border-color: var(--primary); }
+    .current .c-name {
+      flex: 1;
+      min-width: 0;
+      font-weight: 600;
+      font-size: 12.5px;
+      line-height: 1.3;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .current .c-arrow {
+      flex: none;
+      color: var(--text-2);
+      font-size: 9px;
+      transition: transform .15s;
+    }
+    .current.open .c-arrow { transform: rotate(180deg); }
+
+    /* ---------- 模型列表（二次展开，高度自适应内容） ---------- */
+    #modelList {
+      display: none;
+      max-height: 260px;
+      overflow-y: auto;
+      padding: 0 8px 4px;
+      flex: none;
+    }
+    #modelList.open { display: block; }
+    #modelList::-webkit-scrollbar { width: 6px; }
+    #modelList::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    #modelList::-webkit-scrollbar-track { background: transparent; }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      color: var(--text-2);
+      cursor: pointer;
+      transition: background .12s, color .12s;
+    }
+    .row:hover { background: var(--hover); }
+    .row .check { width: 12px; flex: none; text-align: center; font-weight: 700; color: var(--primary); }
+    .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row.selected { background: var(--primary-weak); color: var(--text); }
+    .row.selected .name { font-weight: 600; }
+
+    /* 负载指示：3 根递增高度的竖条，按等级点亮，不使用文字。
+       点亮色必须走 CSS 类：托盘页含内联 <style>，CSP 会对 style-src 取哈希从而
+       忽略 unsafe-inline，HTML 里的 style="background:..." 会被拦截。 */
+    .lb { display: inline-flex; gap: 2px; align-items: flex-end; height: 13px; flex: none; }
+    .lb i { width: 4px; border-radius: 1px; background: var(--track); }
+    .lb i:nth-child(1) { height: 5px; }
+    .lb i:nth-child(2) { height: 9px; }
+    .lb i:nth-child(3) { height: 13px; }
+    .lb.lv1 i:nth-child(1) { background: #2ea24e; }
+    .lb.lv2 i:nth-child(-n+2) { background: #e6a23c; }
+    .lb.lv3 i { background: #d93026; }
+
+    .empty { padding: 8px 10px; color: var(--text-2); font-size: 12px; }
+
+    /* ---------- 底部操作 ---------- */
+    .footer { display: flex; gap: 8px; padding: 6px 8px 8px; flex: none; }
+    .footer button {
+      flex: 1;
+      font: inherit;
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .footer button:hover { border-color: var(--primary); }
+    .footer button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .footer button.danger { color: var(--danger); }
+    .footer button.danger:hover { border-color: var(--danger); background: var(--panel); }
+
+    .status {
+      margin: 0 8px 6px;
+      padding: 6px 10px;
+      border-radius: 7px;
+      background: var(--primary-weak);
+      color: var(--primary);
+      font-size: 11.5px;
+      line-height: 1.5;
+      flex: none;
+    }
+    .status.hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="menu" id="menu">
+    <div class="usage" id="usageList"><div class="empty">加载中…</div></div>
+    <div class="sep"></div>
+    <div class="current" id="current" role="button" tabindex="0" aria-expanded="false">
+      <span class="c-name" id="currentName">—</span>
+      <span id="currentLoad"></span>
+      <span class="c-arrow">▼</span>
+    </div>
+    <div id="modelList"></div>
+    <div id="status" class="status hidden"></div>
+    <div class="sep"></div>
+    <div class="footer">
+      <button id="btnShow" class="primary">打开主界面</button>
+      <button id="btnQuit" class="danger">退出</button>
+    </div>
+  </div>
+  <div id="measure" class="row measure" aria-hidden="true">
+    <span class="check">✓</span><span class="name"></span><span class="lb"><i></i><i></i><i></i></span>
+  </div>
+  <script>
+    const invoke = window.__TAURI__.core.invoke;
+    const $ = (id) => document.getElementById(id);
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    /* ---------- 主题：与主界面共用 localStorage 设置 ---------- */
+    const THEME_KEY = "arkplan.theme";
+    const darkMq = window.matchMedia("(prefers-color-scheme: dark)");
+    function applyTheme() {
+      const mode = localStorage.getItem(THEME_KEY) || "auto";
+      const resolved = mode === "auto" ? (darkMq.matches ? "dark" : "light") : mode;
+      document.documentElement.dataset.theme = resolved;
+    }
+    darkMq.addEventListener("change", applyTheme);
+    applyTheme();
+
+    /* ---------- 使用量圆环 ---------- */
+    // 官方无日额度，托盘只展示 5 小时 / 周 / 月 三档
+    const RING_TAG = { "5h": "5小时", week: "周", month: "月" };
+    const RING_KEYS = ["5h", "week", "month"];
+    const R = 20;
+    const C = 2 * Math.PI * R;
+
+    function ringHtml(ratio, tag) {
+      // 使用率越高越红：色相 120（绿）→ 0（红）
+      const hue = Math.round(120 * (1 - ratio));
+      const color = `hsl(${hue}, 68%, 46%)`;
+      const offset = (C * (1 - ratio)).toFixed(2);
+      return `
+        <div class="ring" title="${esc(tag)} 已用 ${(ratio * 100).toFixed(1)}%">
+          <svg viewBox="0 0 48 48" aria-hidden="true">
+            <circle class="track" cx="24" cy="24" r="${R}" fill="none" stroke-width="4.5"/>
+            <circle class="val" cx="24" cy="24" r="${R}" fill="none" stroke="${color}" stroke-width="4.5"
+              stroke-linecap="round" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="${offset}"
+              transform="rotate(-90 24 24)"/>
+            <text class="pct" x="24" y="27.5" text-anchor="middle">${Math.round(ratio * 100)}%</text>
+          </svg>
+          <span class="tag">${esc(tag)}</span>
+        </div>`;
+    }
+
+    function renderUsage(view) {
+      const box = $("usageList");
+      const ws = ((view && view.windows) || []).filter((w) => RING_KEYS.includes(w.key));
+      if (!ws.length) { box.innerHTML = '<div class="empty">登录后加载用量</div>'; return; }
+      box.innerHTML = ws
+        .map((w) => {
+          const used = Math.min(1, Math.max(0, Number(w.ratio) || 0));
+          return ringHtml(used, RING_TAG[w.key] || w.label || w.key);
+        })
+        .join("");
+    }
+
+    /* ---------- 模型 ---------- */
+    const LOAD_LABELS = { 1: "低", 2: "中", 3: "高" };
+
+    function loadBars(level) {
+      const n = Math.max(0, Math.min(3, Number(level) || 0));
+      const label = LOAD_LABELS[n] || "未知";
+      return `<span class="lb lv${n}" title="负载 ${label}"><i></i><i></i><i></i></span>`;
+    }
+
+    let models = [];
+    let listOpen = false;
+
+    function modelName(m) {
+      return m.pretty_name || m.display_name || m.model_name || m.output_name || m.model_id;
+    }
+
+    function renderCurrent() {
+      const cur = models.find((m) => m.enabled);
+      $("currentName").textContent = cur ? modelName(cur) : "未登录";
+      $("currentName").title = cur ? modelName(cur) : "";
+      const level = cur && cur.load ? Math.max(0, Math.min(3, Number(cur.load.level) || 0)) : 0;
+      $("currentLoad").innerHTML = level > 0 ? loadBars(level) : "";
+    }
+
+    /* 面板宽度：按「最长模型名完整显示」计算，并限制在合理区间内。
+       计算结果再放大 1/8，避免文字紧贴左右边界。超长名称超出上限时才省略。 */
+    const MIN_MENU_W = 210;
+    const MAX_MENU_W = 405;
+    const WIDTH_SCALE = 1.125;
+    const LIST_PAD = 16; // #modelList 左右内边距各 8px
+    const MENU_BORDER = 2; // .menu 左右边框各 1px
+
+    function naturalRowWidth(name) {
+      const el = $("measure");
+      el.querySelector(".name").textContent = name;
+      return el.offsetWidth;
+    }
+
+    function applyWidth() {
+      let need = MIN_MENU_W;
+      for (const m of models) {
+        need = Math.max(need, naturalRowWidth(modelName(m)) + LIST_PAD + MENU_BORDER);
+      }
+      // 列表展开且出现滚动条时，滚动条会挤占内容宽度，需要补回其宽度，
+      // 否则最长名称会被滚动条压出省略号。
+      const w = Math.min(MAX_MENU_W, Math.round(need * WIDTH_SCALE) + scrollbarExtra());
+      $("menu").style.width = w + "px";
+      return w;
+    }
+
+    /// 列表当前占用的滚动条宽度（未展开或无需滚动时为 0）
+    function scrollbarExtra() {
+      const list = $("modelList");
+      if (!list.classList.contains("open")) return 0;
+      return Math.max(0, list.offsetWidth - list.clientWidth);
+    }
+
+    function renderModelList() {
+      const list = $("modelList");
+      if (!models.length) { list.innerHTML = '<div class="empty">暂无模型</div>'; return; }
+      list.innerHTML = "";
+      for (const m of models) {
+        const level = m.load ? Number(m.load.level) || 0 : 0;
+        const row = document.createElement("div");
+        row.className = "row" + (m.enabled ? " selected" : "");
+        row.innerHTML = `<span class="check">${m.enabled ? "✓" : ""}</span><span class="name" title="${esc(modelName(m))}">${esc(modelName(m))}</span>${loadBars(level)}`;
+        row.onclick = () => {
+          if (m.enabled) {
+            // 再次点击当前模型：收回列表并刷新
+            toggleList(false);
+            refresh();
+          } else {
+            switchTo(m);
+          }
+        };
+        list.appendChild(row);
+      }
+    }
+
+    function toggleList(open) {
+      listOpen = open === undefined ? !listOpen : open;
+      $("modelList").classList.toggle("open", listOpen);
+      $("current").classList.toggle("open", listOpen);
+      $("current").setAttribute("aria-expanded", String(listOpen));
+      applyWidth();
+      reportSize();
+    }
+
+    /* ---------- 切换模型 ---------- */
+    function setStatus(msg) {
+      const s = $("status");
+      if (!msg) { s.classList.add("hidden"); return; }
+      s.textContent = msg;
+      s.classList.remove("hidden");
+      reportSize();
+    }
+
+    async function switchTo(m) {
+      try {
+        // 设计约定：点击即切换，不做二次确认；失败才提示
+        setStatus("正在切换…");
+        await invoke("switch_model", { modelId: m.model_id });
+        setStatus("");
+        setTimeout(refresh, 2500);
+      } catch (e) {
+        setStatus("切换失败：" + e);
+      }
+    }
+
+    /* ---------- 数据刷新 ---------- */
+    async function refresh() {
+      const [usage, ms] = await Promise.allSettled([invoke("get_usage"), invoke("get_models")]);
+      if (usage.status === "fulfilled") renderUsage(usage.value);
+      else $("usageList").innerHTML = '<div class="empty">登录后加载用量</div>';
+      if (ms.status === "fulfilled") {
+        models = ms.value || [];
+      } else {
+        models = [];
+        $("modelList").innerHTML = '<div class="empty">登录后加载模型</div>';
+      }
+      renderCurrent();
+      if (models.length) renderModelList();
+      applyWidth();
+      reportSize();
+    }
+
+    /* ---------- 尺寸自适应 ----------
+       窗口尺寸由内容决定（宽高一起上报），避免固定高度造成的大片留白；
+       内容变化后后端据此调整窗口并重新定位。 */
+    let lastW = 0;
+    let lastH = 0;
+    function reportSize() {
+      requestAnimationFrame(() => {
+        // getBoundingClientRect 已包含 1px 边框（box-sizing: border-box），
+        // 不能再额外加 2，否则窗口会比内容宽/高，露出背景层。
+        const r = $("menu").getBoundingClientRect();
+        const w = Math.round(r.width);
+        const h = Math.round(r.height);
+        if (w > 0 && h > 0 && (w !== lastW || h !== lastH)) {
+          lastW = w;
+          lastH = h;
+          invoke("resize_tray_menu", { width: w, height: h }).catch(() => {});
+        }
+      });
+    }
+    new ResizeObserver(reportSize).observe($("menu"));
+
+    /* 布局调试：--debug-tray 启动时注入 15 条样例模型，便于核对宽度/行高 */
+    window.__forceDemo = (expand) => {
+      const demo = [
+        "Doubao-Seed-Evolving-Latest-Version", "DeepSeek-V4.1-Flash", "Kimi-K3.1-Pro",
+        "GLM-5.3-Flash", "Doubao-Seed-2.1-Pro", "Auto", "DeepSeek-V4-Pro",
+        "Kimi-K2-Thinking", "GLM-5-Air", "Doubao-Seed-2.1-Flash", "Doubao-Seed-1.8",
+        "DeepSeek-R1", "Kimi-K3", "GLM-4.9", "Doubao-Seed-Coder",
+      ];
+      models = demo.map((n, i) => ({ model_id: "demo" + i, pretty_name: n, enabled: i === 0, load: { level: (i % 3) + 1 } }));
+      renderCurrent();
+      renderModelList();
+      applyWidth();
+      reportSize();
+      if (expand) setTimeout(() => toggleList(true), 300);
+    };
+
+    /* ---------- 交互 ---------- */
+    $("current").onclick = () => toggleList();
+    $("current").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleList(); }
+    });
+
+    $("btnShow").onclick = async () => {
+      await invoke("hide_tray_menu").catch(() => {});
+      await invoke("show_main_window").catch(() => {});
+    };
+    $("btnQuit").onclick = () => {
+      invoke("quit_app").catch(() => {});
+    };
+
+    // 窗口每次获得焦点（展示）时刷新数据并收起列表
+    window.addEventListener("focus", () => {
+      applyTheme();
+      toggleList(false);
+      setStatus("");
+      refresh();
+    });
+    refresh();
+  </script>
+</body>
+</html>

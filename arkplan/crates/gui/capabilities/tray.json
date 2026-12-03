@@ -1,0 +1,6 @@
+{
+  "identifier": "tray",
+  "description": "托盘菜单最小权限：只调用应用自定义命令，不授予 core 插件权限",
+  "windows": ["tray-menu"],
+  "permissions": []
+}

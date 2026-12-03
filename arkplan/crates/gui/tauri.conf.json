@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ArkPlan",
+  "version": "0.1.0",
+  "identifier": "com.local.arkplan",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "火山方舟 Agent Plan 用量与模型",
+        "width": 1120,
+        "height": 800,
+        "minWidth": 920,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "visible": false
+      },
+      {
+        "label": "tray-menu",
+        "title": "托盘菜单",
+        "url": "tray.html",
+        "width": 240,
+        "height": 180,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "backgroundColor": [0, 0, 0, 0],
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "ArkPlan",
+    "copyright": "Copyright © 2026 ArkPlan",
+    "category": "Utility",
+    "shortDescription": "火山方舟 Agent Plan 用量监控与模型切换",
+    "longDescription": "ArkPlan 用于查看火山方舟 Agent Plan 的用量额度（5 小时 / 周 / 月），并在多个模型之间快速切换，支持常驻托盘与自绘托盘菜单。",
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

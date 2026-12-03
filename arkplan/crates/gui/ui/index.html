@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>火山方舟 Agent Plan</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span id="statusDot" class="dot"></span>
+      <span class="title">火山方舟 · Agent Plan</span>
+    </div>
+    <div class="meta">
+      <span id="accountLabel" class="chip">未登录</span>
+      <span id="planLabel" class="chip hidden"></span>
+      <span id="regionLabel" class="chip"></span>
+    </div>
+    <div class="actions">
+      <button id="btnLogin" class="primary">启动并登录</button>
+      <button id="btnCheck" class="hidden">检查登录状态</button>
+      <button id="btnRefreshAll" aria-label="刷新用量与模型">
+        <span id="refreshSpin" class="spinner hidden" aria-hidden="true"></span>刷新
+      </button>
+      <div class="menu-wrap">
+        <button id="btnSettings" aria-haspopup="true" aria-expanded="false">设置 ▾</button>
+        <div id="settingsMenu" class="menu hidden" role="menu">
+          <button class="menu-item" id="miThresholds" role="menuitem">告警阈值</button>
+          <button class="menu-item" id="miProxy" role="menuitem">网络代理<span class="mi-state" id="miProxyState"></span></button>
+          <button class="menu-item" id="miAudit" role="menuitem">切换记录</button>
+          <button class="menu-item" id="miShowCurrent" role="menuitem">当前模型卡片<span class="mi-state" id="miShowCurrentState"></span></button>
+          <button class="menu-item" id="miAutostart" role="menuitem">开机自启<span class="mi-state" id="miAutostartState"></span></button>
+          <button class="menu-item" id="miPersistAuth" role="menuitem">保存登录凭证<span class="mi-state" id="miPersistAuthState"></span></button>
+          <div class="menu-sep" role="separator"></div>
+          <button class="menu-item" id="miLogout" role="menuitem">退出登录</button>
+          <button class="menu-item" id="miTheme" role="menuitem">主题<span class="mi-state" id="miThemeState">跟随系统</span></button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>AFP 用量</h2>
+        <span id="usageHint" class="hint"></span>
+      </div>
+      <div id="usageGrid" class="usage-grid">
+        <div class="placeholder">完成登录后自动加载用量</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>模型配置</h2>
+        <span id="modelHint" class="hint"></span>
+      </div>
+      <div id="modelHero" class="hero-card hidden"></div>
+      <div id="modelGrid" class="model-grid">
+        <div class="placeholder">完成登录后自动加载模型列表</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="thresholdModal" class="modal hidden">
+    <div class="dialog">
+      <h3>用量告警阈值</h3>
+      <div class="dialog-body">
+        <p class="th-note">每个窗口独立设置（百分比）。设为 0 表示该窗口不告警；超过阈值时，用量卡片会显示红色「超阈值」标记，托盘图标对应圆环也会变红。</p>
+        <div class="th-grid">
+          <label>近 5 小时 <input type="number" id="th5h" min="0" max="100" step="1" /></label>
+          <label>近一周 <input type="number" id="thWeek" min="0" max="100" step="1" /></label>
+          <label>近一月 <input type="number" id="thMonth" min="0" max="100" step="1" /></label>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button id="thCancel">取消</button>
+        <button id="thSave" class="primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="proxyModal" class="modal hidden">
+    <div class="dialog">
+      <h3>网络代理</h3>
+      <div class="dialog-body">
+        <p class="th-note">默认直连。开启后若地址留空，将自动使用当前 Windows 用户的系统代理（Internet 选项 → 局域网设置）。</p>
+        <label class="proxy-row">
+          <input type="checkbox" id="proxyEnabled" />
+          <span>启用代理</span>
+        </label>
+        <label class="proxy-field">
+          <span>代理地址</span>
+          <input type="text" id="proxyUrl" placeholder="留空则使用系统代理，例如 127.0.0.1:7890" spellcheck="false" />
+        </label>
+        <p id="proxyEffective" class="th-note"></p>
+      </div>
+      <div class="dialog-actions">
+        <button id="proxyCancel">取消</button>
+        <button id="proxySave" class="primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="auditModal" class="modal hidden">
+    <div class="dialog">
+      <h3>切换记录（本地审计日志，最近 50 条）</h3>
+      <div id="auditBody" class="dialog-body audit-list"></div>
+      <div class="dialog-actions">
+        <button id="auditClose">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="errorModal" class="modal hidden">
+    <div class="dialog">
+      <h3>操作失败</h3>
+      <div class="dialog-body">
+        <p id="errorText" class="th-note"></p>
+      </div>
+      <div class="dialog-actions">
+        <button id="errorClose" class="primary">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modelTip" class="model-tip hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
