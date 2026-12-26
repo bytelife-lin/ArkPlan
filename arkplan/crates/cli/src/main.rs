@@ -268,11 +268,15 @@ async fn cmd_auth_login(timeout: u64) -> i32 {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let s = core.check_login().await;
         if s.status == "ready" {
+            // 保留受控浏览器继续运行：本进程退出后，后续 usage/models 通过端口文件复用会话
+            core.keep_browser_alive();
             println!("登录成功：账号 {} · 套餐 {}", s.account, s.plan_type.unwrap_or_default());
             return EXIT_OK;
         }
         if start.elapsed().as_secs() >= timeout {
-            eprintln!("等待登录超时（{} 秒）。请在浏览器完成登录后重试。", timeout);
+            // 用户可能仍在浏览器中登录：同样保留浏览器，完成登录后直接运行 usage/models 即可复用
+            core.keep_browser_alive();
+            eprintln!("等待登录超时（{} 秒）。浏览器已保留，请在完成登录后运行 arkplan usage。", timeout);
             return EXIT_AUTH;
         }
     }

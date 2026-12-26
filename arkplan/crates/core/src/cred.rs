@@ -6,7 +6,6 @@
 //! 文件位置：`<data_dir>/auth.bin`，退出登录时删除。
 
 use crate::config::Config;
-use std::path::Path;
 
 const MAGIC: &[u8] = b"AKP1";
 
@@ -27,7 +26,7 @@ pub fn save(cfg: &Config, data: &StoredAuth) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(MAGIC.len() + sealed.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&sealed);
-    std::fs::write(cfg.auth_file(), out)
+    crate::config::write_atomic(&cfg.auth_file(), &out)
 }
 
 /// 读取并解密。文件不存在、格式不符或解密失败（例如换了用户）都返回 None。
@@ -47,10 +46,6 @@ pub fn clear(cfg: &Config) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
-}
-
-pub fn exists(path: &Path) -> bool {
-    path.exists()
 }
 
 #[cfg(windows)]

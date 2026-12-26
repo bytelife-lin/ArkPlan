@@ -95,7 +95,7 @@ fn read_cache(cfg: &Config) -> Option<CreditsCache> {
 
 fn write_cache(cfg: &Config, c: &CreditsCache) {
     if let Ok(raw) = serde_json::to_vec_pretty(c) {
-        let _ = std::fs::write(cache_path(cfg), raw);
+        let _ = crate::config::write_atomic(&cache_path(cfg), &raw);
     }
 }
 

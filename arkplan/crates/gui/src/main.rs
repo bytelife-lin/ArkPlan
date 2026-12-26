@@ -359,6 +359,8 @@ fn main() {
             set_show_current_model,
             get_persist_auth,
             set_persist_auth,
+            get_keep_browser_on_quit,
+            set_keep_browser_on_quit,
             logout,
             preflight_switch,
             apply_switch,
@@ -598,8 +600,23 @@ fn show_main_window(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 托盘「退出」：按设置关闭或保留受控浏览器，再结束进程。
+/// 必须在这里显式处理浏览器：Tauri 的退出路径不执行析构，`Browser::drop` 的 kill 永远不会跑。
 #[tauri::command]
-fn quit_app(app: AppHandle) -> Result<(), String> {
+async fn quit_app(app: AppHandle, core: State<'_, Core>) -> Result<(), String> {
+    let core = core.inner().clone();
+    // 最多等 3 秒（可能有慢请求占着锁）：超时也要退出，不让用户卡在「退不出」
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut c = core.lock().await;
+        if c.cfg.keep_browser_on_quit() {
+            // 保留浏览器继续运行，下次启动通过端口文件复用会话
+            c.keep_browser_alive();
+        } else {
+            // 默认：优雅关闭，避免留下带登录态和 CDP 端口的孤儿 Chrome
+            c.shutdown_browser().await;
+        }
+    })
+    .await;
     app.exit(0);
     Ok(())
 }
@@ -636,6 +653,22 @@ async fn set_persist_auth(core: State<'_, Core>, on: bool) -> Result<bool, Strin
     let core = core.inner().clone();
     let mut c = core.lock().await;
     c.set_persist_auth(on).map_err(|e| e.to_string())
+}
+
+/// 「退出时保留浏览器」开关：开启后退出不关闭受控浏览器，下次启动直接复用会话。
+#[tauri::command]
+async fn get_keep_browser_on_quit(core: State<'_, Core>) -> Result<bool, String> {
+    let core = core.inner().clone();
+    let c = core.lock().await;
+    Ok(c.cfg.keep_browser_on_quit())
+}
+
+#[tauri::command]
+async fn set_keep_browser_on_quit(core: State<'_, Core>, on: bool) -> Result<bool, String> {
+    let core = core.inner().clone();
+    let c = core.lock().await;
+    c.cfg.set_keep_browser_on_quit(on).map_err(|e| e.to_string())?;
+    Ok(on)
 }
 
 /// 开机自启：注册表 Run 键（当前用户）。

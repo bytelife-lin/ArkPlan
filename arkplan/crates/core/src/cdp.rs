@@ -197,7 +197,8 @@ impl Browser {
         Ok(())
     }
 
-    /// 浏览器进程是否仍在运行（复用的实例无子进程句柄时，用端口文件近似判断）。
+    /// 浏览器进程是否仍在运行：有子进程句柄时看进程状态；复用实例没有句柄，
+    /// 用端口文件近似判断（Chrome 正常退出时会删除 DevToolsActivePort）。
     pub fn is_alive(&mut self) -> bool {
         match self.child.as_mut() {
             Some(c) => matches!(c.try_wait(), Ok(None)),
@@ -245,26 +246,52 @@ impl Browser {
 impl Browser {
     /// 退出登录：清空浏览器 Cookie 与站点存储，再关闭受控浏览器，并等待进程退出。
     pub async fn clear_and_close(&mut self) -> Result<()> {
-        let _ = self
-            .cdp
-            .call("Network.clearBrowserCookies", json!({}))
-            .await;
-        let _ = self
-            .cdp
-            .call(
-                "Storage.clearDataForOrigin",
-                json!({ "origin": "https://console.volcengine.com", "storageTypes": "all" }),
-            )
-            .await;
+        self.close_impl(true).await
+    }
+
+    /// 优雅关闭受控浏览器（保留 profile 数据），并等待进程退出。
+    /// 退出应用前应显式调用：Tauri 的退出路径不执行析构，不能依赖 Drop 来结束浏览器进程。
+    pub async fn close(&mut self) -> Result<()> {
+        self.close_impl(false).await
+    }
+
+    /// 放弃对浏览器进程的所有权：进程继续运行，供后续进程通过 DevToolsActivePort 复用会话，
+    /// 本实例 Drop 时不再 kill。CLI `auth login` 成功后调用。
+    pub fn detach(&mut self) {
+        self.child = None;
+    }
+
+    async fn close_impl(&mut self, clear_site_data: bool) -> Result<()> {
+        if clear_site_data {
+            let _ = self
+                .cdp
+                .call("Network.clearBrowserCookies", json!({}))
+                .await;
+            let _ = self
+                .cdp
+                .call(
+                    "Storage.clearDataForOrigin",
+                    json!({ "origin": "https://console.volcengine.com", "storageTypes": "all" }),
+                )
+                .await;
+        }
         let _ = self.cdp.call("Browser.close", json!({})).await;
-        // 等待浏览器真正退出，确保 profile 文件句柄释放，便于随后删除目录
-        if let Some(child) = self.child.as_mut() {
-            for _ in 0..25 {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+        // 等待浏览器真正退出，确保 profile 文件句柄释放，便于随后删除目录。
+        // 复用实例没有子进程句柄，且 Chrome 关闭后不一定删除端口文件，因此改为探测 CDP 是否已断开。
+        for _ in 0..25 {
+            let running = match self.child.as_mut() {
+                Some(c) => matches!(c.try_wait(), Ok(None)),
+                None => tokio::time::timeout(Duration::from_secs(1), self.cdp.call("Browser.getVersion", json!({})))
+                    .await
+                    .map(|r| r.is_ok())
+                    .unwrap_or(false),
+            };
+            if !running {
+                break;
             }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if let Some(child) = self.child.as_mut() {
             if !matches!(child.try_wait(), Ok(Some(_))) {
                 let _ = child.kill();
                 let _ = child.wait();

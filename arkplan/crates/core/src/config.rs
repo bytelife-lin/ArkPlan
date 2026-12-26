@@ -88,21 +88,37 @@ impl Config {
         }
         let mut v = self.read_settings().unwrap_or_else(|| serde_json::json!({}));
         v["usageThresholds"] = serde_json::json!(thresholds);
-        std::fs::write(self.settings_path(), serde_json::to_vec_pretty(&v)?)?;
+        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&v)?)?;
         Ok(())
     }
 
-    /// 是否把登录凭证加密落盘（设计默认关闭；开启后重启可复用）
+    /// 是否把登录凭证加密落盘。默认开启：登录成功即自动 DPAPI 加密保存，
+    /// 重启后直接复用、无需再开浏览器；可在设置中关闭（关闭会删除已落盘文件）。
     pub fn persist_auth_enabled(&self) -> bool {
         self.read_settings()
             .and_then(|v| v.get("persistAuth").and_then(|b| b.as_bool()))
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     pub fn set_persist_auth(&self, on: bool) -> Result<()> {
         let mut v = self.read_settings().unwrap_or_else(|| serde_json::json!({}));
         v["persistAuth"] = serde_json::json!(on);
-        std::fs::write(self.settings_path(), serde_json::to_vec_pretty(&v)?)?;
+        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&v)?)?;
+        Ok(())
+    }
+
+    /// 「退出」时是否保留受控浏览器继续运行：下次启动通过 DevToolsActivePort 自动复用会话。
+    /// 默认关闭（退出即关闭浏览器，不留后台进程与调试端口）。
+    pub fn keep_browser_on_quit(&self) -> bool {
+        self.read_settings()
+            .and_then(|v| v.get("keepBrowserOnQuit").and_then(|b| b.as_bool()))
+            .unwrap_or(false)
+    }
+
+    pub fn set_keep_browser_on_quit(&self, on: bool) -> Result<()> {
+        let mut v = self.read_settings().unwrap_or_else(|| serde_json::json!({}));
+        v["keepBrowserOnQuit"] = serde_json::json!(on);
+        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&v)?)?;
         Ok(())
     }
 
@@ -116,7 +132,7 @@ impl Config {
     pub fn set_show_current_model(&self, on: bool) -> Result<()> {
         let mut v = self.read_settings().unwrap_or_else(|| serde_json::json!({}));
         v["showCurrentModel"] = serde_json::json!(on);
-        std::fs::write(self.settings_path(), serde_json::to_vec_pretty(&v)?)?;
+        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&v)?)?;
         Ok(())
     }
 
@@ -135,7 +151,11 @@ impl Config {
                     let lines: Vec<&str> = text.lines().collect();
                     let keep = lines.len() / 4;
                     let start = lines.len().saturating_sub(keep);
-                    let _ = std::fs::write(self.audit_path(), lines[start..].join("\n") + "\n");
+                    // 轮转是尽力而为：失败不影响随后的追加
+                    let _ = write_atomic(
+                        self.audit_path().as_path(),
+                        format!("{}\n", lines[start..].join("\n")).as_bytes(),
+                    );
                 }
             }
         }
@@ -155,25 +175,19 @@ impl Config {
                 return Ok(p.clone());
             }
         }
-        // 1) 注册表 App Paths（覆盖非默认安装位置）
+        // 1) 注册表 App Paths（覆盖非默认安装位置）。
+        //    直接读注册表而不是拉起 reg.exe：GUI 进程没有控制台，派生控制台程序会闪一个黑框。
+        #[cfg(windows)]
         for exe in ["chrome.exe", "msedge.exe"] {
-            for hive in ["HKCU", "HKLM"] {
-                let key = format!(
-                    r"{hive}\Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
-                );
-                if let Ok(out) = std::process::Command::new("reg")
-                    .args(["query", &key, "/ve"])
-                    .output()
-                {
-                    if out.status.success() {
-                        let text = String::from_utf8_lossy(&out.stdout);
-                        if let Some(line) = text.lines().find(|l| l.contains("REG_SZ")) {
-                            if let Some(raw) = line.split("REG_SZ").nth(1) {
-                                let p = PathBuf::from(raw.trim().trim_matches('"'));
-                                if p.is_file() {
-                                    return Ok(p);
-                                }
-                            }
+            use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+            use winreg::RegKey;
+            let key = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}");
+            for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+                if let Ok(k) = RegKey::predef(hive).open_subkey(&key) {
+                    if let Ok(p) = k.get_value::<String, _>("") {
+                        let p = PathBuf::from(p.trim().trim_matches('"'));
+                        if p.is_file() {
+                            return Ok(p);
                         }
                     }
                 }
@@ -214,9 +228,22 @@ impl Config {
     pub fn devtools_port_file(&self) -> PathBuf {
         self.profile_dir.join("DevToolsActivePort")
     }
+}
 
-    pub fn path_display(p: &Path) -> String {
-        p.display().to_string()
+/// 原子写文件：先写同目录临时文件再 rename，避免写到一半崩溃留下残缺的
+/// settings / 审计 / 日志（残缺的 settings.json 会被静默当成默认值）。
+/// rename 失败（例如目标正被其它进程短暂打开）时退化为直接写，保证功能不受影响。
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, bytes).map_err(|_| e)
+        }
     }
 }
 
@@ -234,6 +261,30 @@ mod tests {
             region: "cn-beijing".to_string(),
             chrome_path: None,
         }
+    }
+
+    #[test]
+    fn persist_auth_defaults_on_and_keep_browser_defaults_off() {
+        let cfg = temp_config("defaults");
+        assert!(cfg.persist_auth_enabled(), "凭证持久化应默认开启");
+        assert!(!cfg.keep_browser_on_quit(), "退出保留浏览器应默认关闭");
+        cfg.set_persist_auth(false).unwrap();
+        cfg.set_keep_browser_on_quit(true).unwrap();
+        assert!(!cfg.persist_auth_enabled());
+        assert!(cfg.keep_browser_on_quit());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn write_atomic_replaces_content_and_leaves_no_temp() {
+        let cfg = temp_config("atomic");
+        let path = cfg.data_dir.join("settings.json");
+        write_atomic(&path, b"{\"a\":1}").unwrap();
+        write_atomic(&path, b"{\"a\":2}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\":2}", "应整体替换为新内容");
+        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+        assert!(!tmp.exists(), "临时文件不应残留: {}", tmp.display());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     #[test]

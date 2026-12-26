@@ -75,9 +75,12 @@ function renderState() {
   $("regionLabel").textContent = s.region;
 
   // 入口按钮：未登录 / 启动中 / 失败 / 过期 都要留一个可点的登录入口；
-  // 等待登录时主按钮是「检查登录状态」；就绪时都不显示。
+  // 等待登录（浏览器已连接）时主按钮是「检查登录状态」；就绪时都不显示。
+  // 没有受控浏览器时（只用本地凭证启动、或浏览器已被关闭），waiting_login / unverified
+  // 也必须露出「启动并登录」，否则「检查登录状态」只会反复提示却无处重新拉起浏览器。
+  const hasBrowser = !!s.browser_port;
   const needCheck = s.status === "waiting_login" || s.status === "expired" || s.status === "unverified";
-  const showLogin = s.status !== "waiting_login" && s.status !== "ready" && s.status !== "unverified";
+  const showLogin = s.status !== "ready" && !(hasBrowser && (s.status === "waiting_login" || s.status === "unverified"));
   $("btnLogin").classList.toggle("hidden", !showLogin);
   $("btnLogin").textContent = s.status === "expired" ? "重新登录" : "启动并登录";
   $("btnLogin").disabled = s.status === "launching";
@@ -844,6 +847,33 @@ async function togglePersistAuth() {
   }
 }
 
+/* ---------- 退出时保留浏览器 ---------- */
+
+let keepBrowserOn = false;
+
+function renderKeepBrowser() {
+  $("miKeepBrowserState").textContent = keepBrowserOn ? "开" : "关";
+}
+
+async function loadKeepBrowser() {
+  try {
+    keepBrowserOn = await invoke("get_keep_browser_on_quit");
+  } catch (e) {
+    keepBrowserOn = false;
+  }
+  renderKeepBrowser();
+}
+
+async function toggleKeepBrowser() {
+  try {
+    keepBrowserOn = await invoke("set_keep_browser_on_quit", { on: !keepBrowserOn });
+    renderKeepBrowser();
+    closeSettings();
+  } catch (e) {
+    showErrorDialog(`设置「退出时保留浏览器」失败：${e}`);
+  }
+}
+
 /* ---------- 网络代理 ---------- */
 
 let proxyStatus = null;
@@ -1112,6 +1142,7 @@ $("miProxy").onclick = () => {
 };
 $("miAutostart").onclick = toggleAutostart;
 $("miPersistAuth").onclick = togglePersistAuth;
+$("miKeepBrowser").onclick = toggleKeepBrowser;
 $("miShowCurrent").onclick = toggleShowCurrentModel;
 $("miLogout").onclick = onLogout;
 $("miTheme").onclick = cycleTheme;
@@ -1146,6 +1177,7 @@ $("errorModal").addEventListener("click", (e) => {
   renderState();
   loadAutostart();
   loadPersistAuth();
+  loadKeepBrowser();
   loadProxy();
   loadShowCurrentModel();
 })();

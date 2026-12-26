@@ -64,7 +64,7 @@ impl AppCore {
     pub fn new() -> Self {
         let cfg = Config::load();
         let client = ArkClient::with_proxy(&cfg.region, proxy::resolve(&cfg).effective.as_deref());
-        // 设计默认不落盘：只有显式开启持久化才加载本地凭证，且必须先经只读探针校验
+        // 凭证持久化默认开启：启动时加载本地加密凭证，且必须先经只读探针校验才进入就绪
         let stored = if cfg.persist_auth_enabled() {
             cred::load(&cfg).map(|s| AuthContext::from_stored(s.cookie_header, s.csrf, s.account_id))
         } else {
@@ -316,6 +316,24 @@ impl AppCore {
             "已退出登录，但浏览器数据目录未能完全删除（请关闭浏览器后重试）".into()
         };
         self.status_view()
+    }
+
+    /// 保留受控浏览器在本进程退出后继续运行（CLI `auth login` 成功后调用）：
+    /// 后续进程通过 DevToolsActivePort 复用会话，避免登录命令一退出就把刚登录的浏览器杀掉。
+    pub fn keep_browser_alive(&mut self) {
+        if let Some(b) = self.browser.as_mut() {
+            b.detach();
+        }
+    }
+
+    /// 退出应用前优雅关闭受控浏览器（Browser.close + 等待退出）。
+    /// GUI 的退出路径不执行析构（tao 在事件循环结束后直接 process::exit），
+    /// 不能依赖 `Browser::drop` 来结束进程，否则会留下带登录态的孤儿浏览器。
+    pub async fn shutdown_browser(&mut self) {
+        if let Some(b) = self.browser.as_mut() {
+            let _ = b.close().await;
+        }
+        self.browser = None;
     }
 
     /// 启动时静默探测：只复用仍在运行的受控浏览器，不弹新窗口。

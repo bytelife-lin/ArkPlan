@@ -63,7 +63,7 @@ fn append(cfg: &Config, line: &str) {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 let lines: Vec<&str> = text.lines().collect();
                 let start = lines.len().saturating_sub(1000);
-                let _ = std::fs::write(&path, lines[start..].join("\n") + "\n");
+                let _ = crate::config::write_atomic(&path, format!("{}\n", lines[start..].join("\n")).as_bytes());
             }
         }
     }

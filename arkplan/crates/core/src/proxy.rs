@@ -57,7 +57,7 @@ impl Config {
         }
         let mut v = self.read_settings().unwrap_or_else(|| serde_json::json!({}));
         v["proxy"] = serde_json::json!({ "enabled": p.enabled, "url": url });
-        std::fs::write(self.settings_path(), serde_json::to_vec_pretty(&v)?)?;
+        crate::config::write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&v)?)?;
         Ok(())
     }
 }

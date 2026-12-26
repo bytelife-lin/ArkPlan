@@ -8,7 +8,8 @@ pub enum CoreError {
     AuthRequired(String),
 
     /// CSRF / 凭证需要轮换（重试即可，不应登出）。括号内保留接口原始错误码与消息。
-    #[error("登录已过期：请重新登录（已尝试自动刷新凭证）{0}")]
+    /// 文案不能引导用户「重新登录」：这类错误按设计保留登录态，界面上要与之一致。
+    #[error("凭证校验未通过（CSRF 需轮换，已尝试自动刷新），登录信息已保留，请稍后重试{0}")]
     AuthExpired(String),
 
     #[error("接口业务错误 {code}: {message}")]
