@@ -189,9 +189,11 @@ function renderExpire() {
 
 async function loadSubscription() {
   try {
-    subscription = await invoke("get_subscription");
+    const info = await invoke("get_subscription");
+    // 失败/冷却期返回 null：保留上次成功获取的到期信息，避免一次刷新失败就抹掉已显示的 chip
+    if (info) subscription = info;
   } catch {
-    subscription = null;
+    /* 保留上次值 */
   }
   renderExpire();
 }
@@ -1014,6 +1016,12 @@ async function onLogout() {
   } catch (e) {
     showErrorDialog(`退出登录失败：${e}`);
     return;
+  }
+  // 停止后台轮询/核验：否则退出后 loginTimer 会把状态改回 waiting_login，verifyTimer 会弹核验失败
+  stopVerify();
+  if (loginTimer) {
+    clearInterval(loginTimer);
+    loginTimer = null;
   }
   // 静默回到未登录：清空数据、托盘用量置空、刷新状态
   clearDataViews();

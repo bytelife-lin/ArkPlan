@@ -293,6 +293,13 @@ impl AppCore {
 
     /// 退出登录：清 Cookie、关受控浏览器、删独立 profile 与本地凭证。
     pub async fn logout(&mut self) -> StatusView {
+        // 独立进程（CLI `auth logout`）没有持有浏览器句柄：先接管仍在运行的受控浏览器，
+        // 否则会跳过 clear_and_close，浏览器保持登录态、profile 也删不掉。
+        if self.browser.is_none() {
+            if let Some(b) = Browser::try_reuse(&self.cfg).await {
+                self.browser = Some(b);
+            }
+        }
         if let Some(b) = &mut self.browser {
             let _ = b.clear_and_close().await;
         }
@@ -451,6 +458,8 @@ impl AppCore {
             let b = Browser::launch(&self.cfg).await?;
             self.browser = Some(b);
         }
+        // 记录刷新前的账号，用于检测「在受控浏览器里直接切换了账号」
+        let prev_account = self.auth.as_ref().and_then(|a| a.account_id.clone());
         // 冷启动时页面可能还没写入 csrfToken：最多等待 3 次（每次 1 秒）再判定
         let mut attempts = 0u32;
         let ctx = loop {
@@ -464,10 +473,24 @@ impl AppCore {
                 Err(e) => return Err(e),
             }
         };
+        let next_account = ctx.account_id.clone();
         self.auth = Some(ctx);
+        self.clear_subscription_on_account_change(&prev_account, &next_account);
         // 登录信息持久化：加密写入本地，重启后可直接复用
         self.persist_auth();
         Ok(())
+    }
+
+    /// 账号变化时清理订阅缓存与失败冷却（订阅信息属于账号维度）。
+    fn clear_subscription_on_account_change(
+        &mut self,
+        prev_account: &Option<String>,
+        next_account: &Option<String>,
+    ) {
+        if prev_account != next_account {
+            self.subscription = None;
+            self.subscription_failed_at = None;
+        }
     }
 
     /// 读取受控浏览器 Cookie；CDP 瞬断先重连同一实例，不 kill 正在登录的窗口。
@@ -1431,6 +1454,19 @@ mod tests {
         core.logout().await;
         assert!(core.subscription.is_none(), "退出登录后不应保留旧账号的订阅缓存");
         assert!(core.subscription_failed_at.is_none(), "退出登录后应重置订阅失败冷却");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_change_clears_subscription_cache() {
+        let (mut core, dir) = test_core("account-change");
+        // 同一账号刷新凭证：保留缓存
+        core.clear_subscription_on_account_change(&Some("a".into()), &Some("a".into()));
+        assert!(core.subscription.is_some());
+        // 账号变化：清缓存与失败冷却
+        core.clear_subscription_on_account_change(&Some("a".into()), &Some("b".into()));
+        assert!(core.subscription.is_none(), "换账号后不应保留旧账号的订阅缓存");
+        assert!(core.subscription_failed_at.is_none(), "换账号后应重置订阅失败冷却");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
