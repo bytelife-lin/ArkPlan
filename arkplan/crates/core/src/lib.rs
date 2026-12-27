@@ -16,8 +16,8 @@ use crate::cdp::Browser;
 use crate::config::Config;
 use crate::error::{CoreError, Result};
 use crate::model::{
-    ApplyOutcome, LatestModel, ModelRef, Preflight, StatusView, UsageAlert, UsageView,
-    VerifyOutcome, WindowUsage,
+    ApplyOutcome, LatestModel, ModelRef, Preflight, StatusView, SubscriptionInfo, UsageAlert,
+    UsageView, VerifyOutcome, WindowUsage,
 };
 use crate::state::Status;
 use serde_json::{json, Value};
@@ -44,6 +44,10 @@ pub struct AppCore {
     credits_meta: Option<credits::CreditsMeta>,
     /// 系数抓取失败时间：10 分钟内不再重试，避免拖慢主流程
     credits_failed_at: Option<Instant>,
+    /// 订阅信息（到期时间等）缓存：来自控制台订阅页，含抓取时间
+    subscription: Option<(SubscriptionInfo, Instant)>,
+    /// 订阅页抓取失败时间：5 分钟内不再重试，避免每 60 秒重复拉整页
+    subscription_failed_at: Option<Instant>,
 }
 
 /// 写操作锁文件守卫：进程退出/离开作用域时删除锁文件。
@@ -91,6 +95,8 @@ impl AppCore {
             switch_guard_at: None,
             credits_meta: None,
             credits_failed_at: None,
+            subscription: None,
+            subscription_failed_at: None,
         }
     }
 
@@ -125,6 +131,9 @@ impl AppCore {
         self.last_snapshot = None;
         self.switch_target = None;
         self.switch_started = None;
+        // 订阅信息属于账号维度：清缓存与失败冷却，避免换账号后显示旧套餐到期时间
+        self.subscription = None;
+        self.subscription_failed_at = None;
         self.release_switch();
         let _ = cred::clear(&self.cfg);
         self.status = Status::Expired;
@@ -308,6 +317,9 @@ impl AppCore {
         self.last_snapshot = None;
         self.switch_target = None;
         self.switch_started = None;
+        // 订阅信息属于账号维度：退出登录一并清理
+        self.subscription = None;
+        self.subscription_failed_at = None;
         self.release_switch();
         self.status = Status::NotStarted;
         self.status_message = if removed {
@@ -748,6 +760,45 @@ impl AppCore {
         })
     }
 
+    /// 订阅信息（套餐到期时间等）：读取控制台订阅页 SSR 数据，缓存 10 分钟。
+    /// 抓取/解析失败后冷却 5 分钟，避免每 60 秒刷新都重复拉整页；失败只影响到期时间展示。
+    pub async fn subscription(&mut self, force: bool) -> Result<SubscriptionInfo> {
+        if !force {
+            if let Some((info, at)) = &self.subscription {
+                if at.elapsed().as_secs() < 600 {
+                    return Ok(info.clone());
+                }
+            }
+            if let Some(at) = self.subscription_failed_at {
+                if at.elapsed().as_secs() < 300 {
+                    return Err(CoreError::Other("订阅信息暂不可用，稍后重试".into()));
+                }
+            }
+        }
+        // 认证问题直接返回，不进入失败冷却（重新登录后应能立即重试）
+        let auth = self.ensure_auth().await?;
+        let url = format!(
+            "https://console.volcengine.com/ark/region:{}/subscription/agent-plan",
+            self.cfg.region
+        );
+        let result = match self.client.get_page(&url, &auth).await {
+            Ok(html) => parse_subscription(&html)
+                .ok_or_else(|| CoreError::Other("订阅页中未找到套餐信息（页面可能已改版）".into())),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(info) => {
+                self.subscription_failed_at = None;
+                self.subscription = Some((info.clone(), Instant::now()));
+                Ok(info)
+            }
+            Err(e) => {
+                self.subscription_failed_at = Some(Instant::now());
+                Err(e)
+            }
+        }
+    }
+
     async fn ensure_plan_type(&mut self) -> Result<String> {
         if let Some(p) = &self.plan_type {
             return Ok(p.clone());
@@ -1184,4 +1235,202 @@ fn apply_credit(m: &mut LatestModel, entries: &[credits::DocCredit]) {
     }
     m.credit = None;
     m.credit_note = Some("未收录".to_string());
+}
+
+/* ---------------- 订阅信息解析 ---------------- */
+
+/// 从控制台订阅页 HTML 中读取订阅信息。
+/// 页面在 `<script>` 里注入 `_ROUTER_DATA = {…}`，其中
+/// `loaderData["(region)/subscription/agent-plan/page"].bootstrap.subscription`
+/// 含 StartTime / EndTime / Status / Period 等字段。
+fn parse_subscription(html: &str) -> Option<SubscriptionInfo> {
+    let data = extract_router_data(html)?;
+    let loader = data.get("loaderData")?.as_object()?;
+    for (key, value) in loader {
+        if !key.contains("subscription/agent-plan/page") {
+            continue;
+        }
+        let sub = value.pointer("/bootstrap/subscription")?;
+        return Some(SubscriptionInfo {
+            plan_type: str_field(sub, "planType"),
+            status: str_field(sub, "Status"),
+            start_at: sub
+                .get("StartTime")
+                .and_then(|x| x.as_str())
+                .and_then(parse_iso_utc_ms),
+            end_at: sub
+                .get("EndTime")
+                .and_then(|x| x.as_str())
+                .and_then(parse_iso_utc_ms),
+            period: str_field(sub, "Period"),
+            auto_renew: sub
+                .get("EnableAutoRenew")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+        });
+    }
+    None
+}
+
+fn str_field(v: &Value, key: &str) -> String {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
+}
+
+/// 提取 `_ROUTER_DATA = {…}` 的 JSON 对象（跳过字符串内的括号与转义）。
+fn extract_router_data(html: &str) -> Option<Value> {
+    let marker = "_ROUTER_DATA";
+    let mut from = 0;
+    while let Some(rel) = html[from..].find(marker) {
+        let pos = from + rel + marker.len();
+        from = pos;
+        let rest = &html[pos..];
+        let Some(eq) = rest.find('=') else { return None };
+        let after = rest[eq + 1..].trim_start();
+        if !after.starts_with('{') {
+            continue;
+        }
+        if let Some(v) = json_object_at(after) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// 从 `{` 开始做括号匹配，截取并解析一个 JSON 对象。
+fn json_object_at(s: &str) -> Option<Value> {
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, &b) in s.as_bytes().iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return serde_json::from_str(&s[..=i]).ok();
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 解析 `YYYY-MM-DDTHH:MM:SSZ`（UTC）为毫秒时间戳。
+fn parse_iso_utc_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let y: i64 = d.next()?.parse().ok()?;
+    let m: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    let time = time.trim_end_matches('Z');
+    let mut t = time.split(':');
+    let hh: i64 = t.next()?.parse().ok()?;
+    let mm: i64 = t.next()?.parse().ok()?;
+    let ss: i64 = t.next().unwrap_or("0").parse().ok()?;
+    let days = days_from_civil(y, m, day);
+    Some((days * 86_400 + hh * 3_600 + mm * 60 + ss) * 1000)
+}
+
+/// 公历日期 → 自 1970-01-01 起的天数（Howard Hinnant 算法，与 authlog 的 civil_from_days 互逆）。
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = r#"<html><body><script>_ROUTER_DATA = {"loaderData":{"layout":{"x":1},"(region)/subscription/agent-plan/page":{"bootstrap":{"scope":{"accountId":1},"subscription":{"planType":"medium","reclaimed":false,"renewMaxTime":11,"EnableAutoRenew":true,"Quantity":1,"Status":"Running","StartTime":"2026-11-10T09:40:17Z","EndTime":"2028-01-10T15:59:59Z","Period":"monthly","InstanceID":"Ark_subscription1"},"codingPlanConfig":{"models":[]}}}}} ;</script></body></html>"#;
+
+    #[test]
+    fn parses_subscription_from_router_data() {
+        let info = parse_subscription(PAGE).expect("subscription");
+        assert_eq!(info.plan_type, "medium");
+        assert_eq!(info.status, "Running");
+        assert_eq!(info.period, "monthly");
+        assert!(info.auto_renew);
+        assert_eq!(info.start_at, Some(1_794_303_617_000)); // 2026-11-10 09:40:17Z
+        assert_eq!(info.end_at, Some(1_831_132_799_000)); // 2028-01-10 15:59:59Z
+    }
+
+    #[test]
+    fn missing_router_data_returns_none() {
+        assert!(parse_subscription("<html>login page</html>").is_none());
+        assert!(parse_iso_utc_ms("not a date").is_none());
+    }
+
+    fn test_core(tag: &str) -> (AppCore, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("arkplan-core-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::config::Config {
+            data_dir: dir.clone(),
+            profile_dir: dir.join("profile"),
+            region: "cn-beijing".into(),
+            chrome_path: None,
+        };
+        let core = AppCore {
+            cfg,
+            client: crate::api::ArkClient::with_proxy("cn-beijing", None),
+            browser: None,
+            auth: None,
+            status: Status::Ready,
+            status_message: String::new(),
+            plan_type: None,
+            last_snapshot: None,
+            switch_target: None,
+            switch_started: None,
+            pending_preflight: None,
+            switch_guard: None,
+            switch_guard_at: None,
+            credits_meta: None,
+            credits_failed_at: None,
+            subscription: Some((
+                SubscriptionInfo {
+                    plan_type: "medium".into(),
+                    ..Default::default()
+                },
+                Instant::now(),
+            )),
+            subscription_failed_at: Some(Instant::now()),
+        };
+        (core, dir)
+    }
+
+    #[test]
+    fn degrade_auth_clears_subscription_cache() {
+        let (mut core, dir) = test_core("degrade-sub");
+        core.degrade_auth("test", "test", &CoreError::AuthRequired(String::new()));
+        assert!(core.subscription.is_none(), "降级后不应保留旧账号的订阅缓存");
+        assert!(core.subscription_failed_at.is_none(), "降级后应重置订阅失败冷却");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn logout_clears_subscription_cache() {
+        let (mut core, dir) = test_core("logout-sub");
+        core.logout().await;
+        assert!(core.subscription.is_none(), "退出登录后不应保留旧账号的订阅缓存");
+        assert!(core.subscription_failed_at.is_none(), "退出登录后应重置订阅失败冷却");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

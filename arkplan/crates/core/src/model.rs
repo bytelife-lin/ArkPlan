@@ -178,6 +178,21 @@ pub struct WindowUsage {
     pub active: bool,
 }
 
+/// Agent Plan 订阅信息（读取自控制台订阅页的 SSR 数据）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubscriptionInfo {
+    pub plan_type: String,
+    /// Running / Expired 等
+    pub status: String,
+    /// 订阅开始 / 到期时间（毫秒时间戳）
+    pub start_at: Option<i64>,
+    pub end_at: Option<i64>,
+    /// 计费周期，如 monthly
+    pub period: String,
+    pub auto_renew: bool,
+}
+
 /// 模型引用（ID 三元组，避免界面自己拼）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelRef {

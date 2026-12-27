@@ -101,6 +101,7 @@ function renderState() {
   $("modelHint").textContent = s.status === "ready" ? "" : hintMap[s.status] || s.message;
 
   if (s.status === "ready") {
+    renderExpire();
     const key = `${s.account}|${s.plan_type}`;
     if (autoLoadedKey !== key) {
       autoLoadedKey = key;
@@ -108,6 +109,7 @@ function renderState() {
     }
   } else {
     autoLoadedKey = null;
+    $("expireLabel").classList.add("hidden");
   }
 
   // 状态迁移：waiting_login / expired / launching 都是正常流程，只用界面文字提示；
@@ -148,6 +150,8 @@ function clearDataViews() {
   usageLoaded = false;
   modelsLoaded = false;
   latestModels = [];
+  subscription = null;
+  $("expireLabel").classList.add("hidden");
   $("usageGrid").innerHTML = '<div class="placeholder">未登录，暂无用量数据</div>';
   $("modelGrid").innerHTML = '<div class="placeholder">未登录，暂无模型列表</div>';
   $("modelHero").classList.add("hidden");
@@ -157,7 +161,44 @@ function clearDataViews() {
 }
 
 async function loadAll() {
-  await Promise.allSettled([loadUsage(), loadModels()]);
+  await Promise.allSettled([loadUsage(), loadModels(), loadSubscription()]);
+}
+
+/* ---------- 套餐到期时间（读取自控制台订阅页，后端缓存 10 分钟） ---------- */
+
+let subscription = null;
+
+const CREDITS_DOC_URL = "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh";
+
+function renderExpire() {
+  const el = $("expireLabel");
+  if (!subscription || !subscription.end_at) {
+    el.classList.add("hidden");
+    return;
+  }
+  const left = subscription.end_at - Date.now();
+  const expired = left <= 0;
+  el.textContent = `${expired ? "已到期" : "到期"} ${fmtTime(subscription.end_at)}`;
+  el.title = `套餐 ${subscription.plan_type || "-"}${subscription.period ? " · " + subscription.period : ""}${
+    subscription.auto_renew ? " · 自动续费" : ""
+  }`;
+  el.classList.toggle("expired", expired);
+  el.classList.toggle("expire-soon", !expired && left < 7 * 86400000);
+  el.classList.remove("hidden");
+}
+
+async function loadSubscription() {
+  try {
+    subscription = await invoke("get_subscription");
+  } catch {
+    subscription = null;
+  }
+  renderExpire();
+}
+
+/* 用系统默认浏览器打开火山引擎官方页面（后端校验域名白名单） */
+function openExternal(url) {
+  invoke("open_url", { url }).catch((e) => showErrorDialog(e));
 }
 
 /* ---------- 用量告警 ---------- */
@@ -1122,6 +1163,11 @@ applyTheme();
 $("btnLogin").onclick = onStartLogin;
 $("btnCheck").onclick = onCheckLogin;
 $("btnRefreshAll").onclick = onRefreshAll;
+$("btnOpenConsole").onclick = () => {
+  const region = (appState && appState.region) || "cn-beijing";
+  openExternal(`https://console.volcengine.com/ark/region:${region}/subscription/agent-plan`);
+};
+$("btnOpenCredits").onclick = () => openExternal(CREDITS_DOC_URL);
 $("modelGrid").addEventListener("scroll", hideModelTip);
 
 $("btnSettings").onclick = (e) => {

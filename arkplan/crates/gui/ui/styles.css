@@ -161,6 +161,21 @@ main > .panel:last-of-type {
 .panel-head h2 { font-size: 1rem; margin: 0; }
 .hint { font-size: 0.8rem; color: var(--text-2); }
 
+/* 面板标题行右侧的外链按钮（控制台 / 抵扣系数说明） */
+.panel-head .link-btn {
+  margin-left: auto;
+  font-size: 0.8rem;
+  padding: 3px 10px;
+  color: var(--text-2);
+  background: transparent;
+  border-color: transparent;
+}
+.panel-head .link-btn:hover { color: var(--text); border-color: var(--border); background: var(--panel); }
+
+/* 套餐到期提示：临近到期 / 已到期用状态色 */
+.chip.expire-soon { color: var(--warn); }
+.chip.expired { color: var(--danger); }
+
 .placeholder {
   color: var(--text-2);
   font-size: 0.86rem;

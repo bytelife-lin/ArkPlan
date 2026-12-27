@@ -57,6 +57,27 @@ impl ArkClient {
         classify_response(status.as_u16(), &text)
     }
 
+    /// GET 控制台页面 HTML（用于读取 SSR 注入的数据，如订阅到期时间）。
+    pub async fn get_page(&self, url: &str, auth: &AuthContext) -> Result<String> {
+        let resp = self
+            .http
+            .get(url)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .header("Accept-Language", "zh")
+            .header("Cookie", &auth.cookie_header)
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(CoreError::Network(format!(
+                "页面请求失败 HTTP {}",
+                status.as_u16()
+            )));
+        }
+        Ok(text)
+    }
+
     pub fn region(&self) -> &str {
         &self.region
     }

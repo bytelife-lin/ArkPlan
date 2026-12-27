@@ -83,6 +83,16 @@ async fn get_credits_meta(
     Ok(c.credits_meta())
 }
 
+/// 套餐订阅信息（到期时间等）：读取失败返回 None，前端静默不展示。
+#[tauri::command]
+async fn get_subscription(
+    core: State<'_, Core>,
+) -> Result<Option<arkplan_core::model::SubscriptionInfo>, String> {
+    let core = core.inner().clone();
+    let mut c = core.lock().await;
+    Ok(c.subscription(false).await.ok())
+}
+
 /// 代理设置：返回当前配置与实际生效的地址（含系统代理兜底）
 #[tauri::command]
 async fn get_proxy(core: State<'_, Core>) -> Result<arkplan_core::proxy::ProxyStatus, String> {
@@ -352,6 +362,7 @@ fn main() {
             get_usage,
             get_models,
             get_credits_meta,
+            get_subscription,
             get_proxy,
             set_proxy,
             set_usage_thresholds,
@@ -371,6 +382,7 @@ fn main() {
             resize_tray_menu,
             show_main_window,
             quit_app,
+            open_url,
             switch_model,
             get_autostart,
             set_autostart
@@ -628,6 +640,65 @@ async fn quit_app(app: AppHandle, core: State<'_, Core>) -> Result<(), String> {
     // 事件循环按派发顺序处理：先删图标，再退出
     app.exit(0);
     Ok(())
+}
+
+/// 用系统默认浏览器打开外部链接。只允许火山引擎官方域名，避免任意 URL 被打开。
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    const ALLOWED_PREFIXES: [&str; 2] = [
+        "https://console.volcengine.com/",
+        "https://docs.volcengine.com/",
+    ];
+    if !ALLOWED_PREFIXES.iter().any(|p| url.starts_with(p)) {
+        return Err("不允许打开的地址".into());
+    }
+    open_in_browser(&url).map_err(|e| format!("打开浏览器失败: {e}"))
+}
+
+#[cfg(windows)]
+fn open_in_browser(url: &str) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> *mut std::ffi::c_void;
+    }
+    let op = wide("open");
+    let file = wide(url);
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    // ShellExecuteW 返回值大于 32 表示成功
+    if (ret as isize) > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("ShellExecuteW 调用失败"))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_in_browser(url: &str) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
 }
 
 /// 托盘/主界面点模型：直接切换（预检 → 提交），不再要求二次确认。
