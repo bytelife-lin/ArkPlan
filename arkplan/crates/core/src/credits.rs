@@ -288,6 +288,10 @@ fn re_tag() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"(?is)<[^>]+>").unwrap())
 }
+fn re_br() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)<br\s*/?>").unwrap())
+}
 fn re_num() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"([0-9]+(?:\.[0-9]+)?)").unwrap())
@@ -300,7 +304,10 @@ fn re_original() -> &'static regex::Regex {
 }
 
 fn strip_tags(s: &str) -> String {
-    let t = re_tag().replace_all(s, "");
+    // <br> 表示换行：先替换为空格，避免 <br> 两侧文本粘连
+    // （如模型名单元格「deepseek-v4.1-flash-1214<br><span>…更新说明…</span>」）
+    let with_breaks = re_br().replace_all(s, " ");
+    let t = re_tag().replace_all(&with_breaks, "");
     t.replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -397,7 +404,22 @@ pub fn canonical(name: &str) -> String {
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
         .unwrap_or(head.len());
     let base = &head[..cut];
-    crate::model::strip_version(&crate::model::dot_alias(base))
+    let s = crate::model::strip_version(&crate::model::dot_alias(base));
+    strip_short_version(&s)
+}
+
+/// 文档里的模型名可能带 4 位日期版本（如 `deepseek-v4.1-flash-1214`），
+/// 而接口 ModelId 用 6 位日期戳（`...-261214`）：`strip_version` 只识别 6 位，
+/// 这里额外去掉 4 位纯数字尾段，保证文档名与接口别名能对上。
+fn strip_short_version(s: &str) -> String {
+    let mut out = s.to_string();
+    if let Some(idx) = out.rfind(|c| c == '-' || c == '.') {
+        let tail = &out[idx + 1..];
+        if tail.len() == 4 && tail.chars().all(|c| c.is_ascii_digit()) {
+            out.truncate(idx);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -440,5 +462,31 @@ mod tests {
         assert_eq!(canonical("kimi-k2-8-preview"), "kimi-k2.8-preview");
         assert_eq!(canonical("glm-5.3 (glm-latest)"), "glm-5.3");
         assert_eq!(canonical("kimi-k3 即将下线"), "kimi-k3");
+    }
+
+    #[test]
+    fn parses_quote_note_after_br_and_short_date_suffix() {
+        // 文档真实结构：模型名后跟 <br> + 更新说明；接口 ModelId 用 6 位日期戳
+        const HTML: &str = r#"
+        <table class="doc-table"><thead><tr><th>模型类别</th><th>模型</th><th>输入抵扣系数</th><th>输出抵扣系数</th></tr></thead>
+        <tbody>
+          <tr><td>文本生成（进阶）</td><td>deepseek-v4.1-flash-economy<br /><span class="doc-table-quote">已更新至1214版本</span></td>
+            <td>0.6 <code>限时折扣</code><br />(原抵扣系数：2)</td>
+            <td>0.6 <code>限时折扣</code><br />(原抵扣系数：2)</td></tr>
+          <tr><td>文本生成（进阶）</td><td>deepseek-v4.1-flash-1214<br /><span class="doc-table-quote">deepseek-v4.1-flash 已更新至1214版本。</span></td>
+            <td>0.75 <code>限时折扣</code><br />(原抵扣系数：2.5)</td>
+            <td>0.75 <code>限时折扣</code><br />(原抵扣系数：2.5)</td></tr>
+        </tbody></table>"#;
+        let rows = parse_table(HTML).expect("table");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].key, "deepseek-v4.1-flash-economy");
+        assert_eq!(rows[0].input.base, 0.6);
+        assert_eq!(rows[0].original, Some(2.0));
+        assert_eq!(rows[1].key, "deepseek-v4.1-flash");
+        assert_eq!(rows[1].input.base, 0.75);
+        assert_eq!(rows[1].original, Some(2.5));
+        assert!(rows[1].promo);
+        // 与接口 ModelId（deepseek-v4-1-flash-261214）归一化后的别名一致
+        assert_eq!(canonical("deepseek-v4-1-flash-261214"), "deepseek-v4.1-flash");
     }
 }
