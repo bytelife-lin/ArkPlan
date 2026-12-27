@@ -43,6 +43,12 @@ crates/gui/gen/schemas/
 .env
 .env.*
 *.local
+# 本地 Cargo 镜像/代理配置（各自按网络环境配置，不入库）
+/.cargo/
+
+# 本地工具临时目录
+.trae-html-share-packages/
+.screenshots/
 
 # 常见 IDE / 系统文件
 .idea/

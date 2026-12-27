@@ -2,6 +2,9 @@
 name = "arkplan-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Core library for ArkPlan: login session, AFP usage, model list, credits and model switching"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
