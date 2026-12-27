@@ -27,10 +27,11 @@ pub struct Cdp {
 }
 
 impl Cdp {
-    async fn connect(port: u16, path: &str) -> Result<Self> {
+    async fn connect(port: u16, path: &str, timeout: Duration) -> Result<Self> {
         let url = format!("ws://127.0.0.1:{port}{path}");
-        let (ws, _) = connect_async(&url)
+        let (ws, _) = tokio::time::timeout(timeout, connect_async(&url))
             .await
+            .map_err(|_| CoreError::Browser(format!("连接 CDP 超时: {url}")))?
             .map_err(|e| CoreError::Browser(format!("连接 CDP 失败: {e}")))?;
         Ok(Self {
             ws: Mutex::new(ws),
@@ -81,6 +82,13 @@ impl Cdp {
     }
 }
 
+/// 复用探测的超时：残留的 DevToolsActivePort 指向已关闭端口时，
+/// Windows 上连接被拒要等约 2 秒（TCP 重试），这里必须快速失败，不能拖慢启动。
+/// 本地 WebSocket 握手通常只需几毫秒，250ms 足够宽裕。
+const REUSE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// 新启动 / 重连 CDP 的超时（本地 WebSocket 握手通常只需几毫秒）。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// 受控浏览器：独立 profile + 临时调试端口。
 pub struct Browser {
     pub port: u16,
@@ -93,15 +101,7 @@ pub struct Browser {
 impl Browser {
     /// 只复用仍在运行的受控实例，不弹新窗口；不可用返回 None。
     pub async fn try_reuse(cfg: &Config) -> Option<Self> {
-        let port_file = cfg.devtools_port_file();
-        let (port, path) = read_port_file(&port_file)?;
-        let cdp = Cdp::connect(port, &path).await.ok()?;
-        Some(Self {
-            port,
-            cdp,
-            child: None,
-            port_file,
-        })
+        reuse_from_port_file(&cfg.devtools_port_file()).await
     }
 
     pub async fn launch(cfg: &Config) -> Result<Self> {
@@ -109,15 +109,8 @@ impl Browser {
         let port_file = cfg.devtools_port_file();
 
         // 复用上一次由本工具启动、仍在运行的实例
-        if let Some((port, path)) = read_port_file(&port_file) {
-            if let Ok(cdp) = Cdp::connect(port, &path).await {
-                return Ok(Self {
-                    port,
-                    cdp,
-                    child: None,
-                    port_file,
-                });
-            }
+        if let Some(b) = reuse_from_port_file(&port_file).await {
+            return Ok(b);
         }
 
         let exe = cfg.find_browser()?;
@@ -171,7 +164,7 @@ impl Browser {
             }
         };
 
-        let cdp = match Cdp::connect(port, &path).await {
+        let cdp = match Cdp::connect(port, &path, CONNECT_TIMEOUT).await {
             Ok(c) => c,
             Err(e) => {
                 let _ = child.kill();
@@ -191,7 +184,7 @@ impl Browser {
     pub async fn reconnect(&mut self) -> Result<()> {
         let (port, path) = read_port_file(&self.port_file)
             .ok_or_else(|| CoreError::Browser("DevToolsActivePort 不存在".into()))?;
-        let cdp = Cdp::connect(port, &path).await?;
+        let cdp = Cdp::connect(port, &path, CONNECT_TIMEOUT).await?;
         self.port = port;
         self.cdp = cdp;
         Ok(())
@@ -297,6 +290,9 @@ impl Browser {
                 let _ = child.wait();
             }
         }
+        // Chrome 关闭后不一定删除 DevToolsActivePort：残留文件会让下次启动的复用探测
+        // 去连接一个已关闭的端口（Windows 上要等约 2 秒），这里主动清理。
+        let _ = std::fs::remove_file(&self.port_file);
         Ok(())
     }
 }
@@ -306,6 +302,51 @@ impl Drop for Browser {
         if let Some(child) = &mut self.child {
             let _ = child.kill();
         }
+    }
+}
+
+/// 尝试通过 DevToolsActivePort 复用已在运行的受控浏览器。
+/// 端口明确拒绝连接时说明文件是残留（浏览器已关闭），顺手清理，
+/// 否则每次启动都要白等一次复用探测超时。
+async fn reuse_from_port_file(port_file: &std::path::Path) -> Option<Browser> {
+    let (port, path) = read_port_file(port_file)?;
+    match Cdp::connect(port, &path, REUSE_PROBE_TIMEOUT).await {
+        Ok(cdp) => Some(Browser {
+            port,
+            cdp,
+            child: None,
+            port_file: port_file.to_path_buf(),
+        }),
+        Err(e) => {
+            // 端口拒绝连接，或超时且文件已陈旧：视为残留文件清理掉，
+            // 否则每次启动都要白等一次复用探测超时。
+            if is_connection_refused(&e) || port_file_is_stale(port_file) {
+                let _ = std::fs::remove_file(port_file);
+            }
+            None
+        }
+    }
+}
+
+/// 连接失败后判断端口文件是否陈旧：文件写入超过 10 秒仍连不上，
+/// 说明对应的浏览器已经退出（Chrome 启动时文件写入即代表调试端口已就绪）。
+fn port_file_is_stale(port_file: &std::path::Path) -> bool {
+    std::fs::metadata(port_file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs() > 10)
+        .unwrap_or(false)
+}
+
+/// 连接被明确拒绝（Windows: os error 10061 / refused）：端口无人监听。
+fn is_connection_refused(e: &CoreError) -> bool {
+    match e {
+        CoreError::Browser(msg) => {
+            let m = msg.to_ascii_lowercase();
+            m.contains("refused") || m.contains("10061")
+        }
+        _ => false,
     }
 }
 

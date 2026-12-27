@@ -1168,6 +1168,11 @@ $("errorModal").addEventListener("click", (e) => {
 
 /* 启动：先静默探测已有会话（不弹新窗口），再渲染 */
 (async () => {
+  // 探针期间给出过渡反馈，避免窗口刚出现时短暂显示误导性的「未登录」
+  $("accountLabel").textContent = "校验中…";
+  $("usageHint").textContent = "正在校验登录状态…";
+  $("modelHint").textContent = "正在校验登录状态…";
+  $("btnLogin").disabled = true;
   try {
     appState = await invoke("startup_probe");
   } catch (e) {

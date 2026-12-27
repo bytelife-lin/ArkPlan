@@ -617,6 +617,15 @@ async fn quit_app(app: AppHandle, core: State<'_, Core>) -> Result<(), String> {
         }
     })
     .await;
+    // 托盘图标在 TrayIcon::drop 里才会 NIM_DELETE；退出路径不执行析构，
+    // 必须先在主线程显式 drop，否则会在托盘留下「鼠标划过才消失」的幽灵图标。
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Ok(mut guard) = app2.state::<TrayState>().icon.lock() {
+            let _ = guard.take();
+        }
+    });
+    // 事件循环按派发顺序处理：先删图标，再退出
     app.exit(0);
     Ok(())
 }
